@@ -109,7 +109,7 @@ export default function OrderBuilder({ preselect, checkout }) {
 
   const errors = {
     ...draftErrors(draft),
-    contactName: !clean(state.contactName, LIMITS.contactName),
+    contactName: !state.contactName.trim(),
     contactPhone: !isValidPhone(state.contactPhone),
     address: Boolean(needsAddress) && !state.address.trim(),
     city: Boolean(needsAddress) && !state.city.trim(),
