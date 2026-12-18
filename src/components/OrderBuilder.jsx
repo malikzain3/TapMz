@@ -40,7 +40,7 @@ import { buildWhatsAppMessage, openWhatsApp } from "../lib/whatsapp.js";
 import { navigate } from "../lib/router.js";
 import { draftErrors, isDraftValid } from "../lib/useCheckoutState.js";
 import {
-  clean,
+  liveClean,
   LIMITS,
   isValidPhone,
   orderCooldownRemaining,
@@ -633,7 +633,7 @@ function StepDetails({
             value={draft.businessName}
             onChange={(e) =>
               patchDraft({
-                businessName: clean(e.target.value, LIMITS.businessName),
+                businessName: liveClean(e.target.value, LIMITS.businessName),
               })
             }
             placeholder="e.g. Cafe Aroma"
@@ -653,7 +653,7 @@ function StepDetails({
             value={draft.destinationUrl}
             onChange={(e) =>
               patchDraft({
-                destinationUrl: clean(e.target.value, LIMITS.destinationUrl),
+                destinationUrl: liveClean(e.target.value, LIMITS.destinationUrl),
               })
             }
             placeholder={product?.urlPlaceholder}
@@ -673,7 +673,7 @@ function StepDetails({
               value={draft.wifiPassword}
               onChange={(e) =>
                 patchDraft({
-                  wifiPassword: clean(e.target.value, LIMITS.wifi),
+                  wifiPassword: liveClean(e.target.value, LIMITS.wifi),
                 })
               }
               placeholder="e.g. welcome123"
@@ -689,7 +689,7 @@ function StepDetails({
             value={draft.customText}
             onChange={(e) =>
               patchDraft({
-                customText: clean(e.target.value, LIMITS.customText),
+                customText: liveClean(e.target.value, LIMITS.customText),
               })
             }
             placeholder='e.g. "Scan & win a free coffee!"'
@@ -908,7 +908,7 @@ function StepCheckout({
             value={state.contactName}
             onChange={(e) =>
               patchOrder({
-                contactName: clean(e.target.value, LIMITS.contactName),
+                contactName: liveClean(e.target.value, LIMITS.contactName),
               })
             }
             placeholder="Full name"
@@ -944,7 +944,7 @@ function StepCheckout({
                 value={state.address}
                 onChange={(e) =>
                   patchOrder({
-                    address: clean(e.target.value, LIMITS.address),
+                    address: liveClean(e.target.value, LIMITS.address),
                   })
                 }
                 placeholder="House / Street / Area"
@@ -957,7 +957,7 @@ function StepCheckout({
                 maxLength={LIMITS.city}
                 value={state.city}
                 onChange={(e) =>
-                  patchOrder({ city: clean(e.target.value, LIMITS.city) })
+                  patchOrder({ city: liveClean(e.target.value, LIMITS.city) })
                 }
                 placeholder="e.g. Lahore"
                 className={`input-field ${errClass("city")}`}

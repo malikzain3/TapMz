@@ -16,6 +16,9 @@ import {
   EyeOff,
   ExternalLink,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   ClipboardList,
   MessageCircle,
   MapPin,
@@ -54,6 +57,28 @@ const STATUS_STYLES = {
   cancelled: "border-red-400/40 bg-red-400/10 text-red-300",
 };
 
+/** Status dot colors for the custom dropdown + accordion badges. */
+const STATUS_DOTS = {
+  pending: "bg-amber-400",
+  confirmed: "bg-blue-400",
+  printing: "bg-violet-400",
+  shipped: "bg-cyan-400",
+  "ready-for-pickup": "bg-cyan-400",
+  delivered: "bg-green-400",
+  cancelled: "bg-red-400",
+};
+
+/** Login lockout: 5 consecutive failures lock the form for this long. */
+const LOCK_MS = 15 * 60 * 1000;
+/** Idle auto-logout: warn after 15 minutes, sign out 60s later. */
+const IDLE_MS = 15 * 60 * 1000;
+const IDLE_GRACE_MS = 60 * 1000;
+
+const fmtMMSS = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+};
+
 /** Next status in the delivery flow (order cards' quick button). */
 function nextStatus(order) {
   const isPickup = String(order.delivery?.id || "").startsWith("pickup");
@@ -73,11 +98,20 @@ const dateOf = (ts) => {
 export default function AdminDashboard() {
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
+  const [notice, setNotice] = useState("");
 
-  useEffect(() => onAuthStateChanged(auth, (u) => {
-    setUser(u);
-    setAuthReady(true);
-  }), []);
+  // Strict guard: nothing renders except the splash until Firebase has
+  // resolved the session, so unauthenticated visitors can never flash the
+  // dashboard (and orders are never subscribed to before auth).
+  useEffect(
+    () =>
+      onAuthStateChanged(auth, (u) => {
+        setUser(u);
+        setAuthReady(true);
+        if (u) setNotice("");
+      }),
+    []
+  );
 
   if (!authReady) {
     return (
@@ -87,20 +121,28 @@ export default function AdminDashboard() {
     );
   }
 
-  return user ? <Dashboard user={user} /> : <Login />;
+  return user ? (
+    <Dashboard
+      user={user}
+      onIdleLogout={() => setNotice("Logged out due to inactivity.")}
+    />
+  ) : (
+    <Login notice={notice} />
+  );
 }
 
 /* --------------------------------- login --------------------------------- */
 
-function Login() {
+function Login({ notice }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // Client-side brute-force protection: 5 failures lock the form for 60s.
-  // The lock and attempt count survive page reloads via localStorage.
+  // Client-side brute-force protection: 5 consecutive failures lock the
+  // form for 15 minutes. Both the counter and lock survive page reloads
+  // via localStorage; the counter resets only on a successful sign-in.
   const [fails, setFails] = useState(() =>
     Number(localStorage.getItem("tapmz:adminFails") || 0)
   );
@@ -115,7 +157,14 @@ function Login() {
   }, []);
 
   const locked = lockUntil > now;
-  const lockLeft = Math.max(0, Math.ceil((lockUntil - now) / 1000));
+  const lockLeft = Math.max(0, lockUntil - now);
+
+  const engageLock = () => {
+    const until = Date.now() + LOCK_MS;
+    setLockUntil(until);
+    localStorage.setItem("tapmz:adminLock", String(until));
+    setError("");
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -131,24 +180,17 @@ function Login() {
       localStorage.removeItem("tapmz:adminFails");
       localStorage.removeItem("tapmz:adminLock");
     } catch (err) {
-      // Never reveal whether the email exists — always the same message.
+      if (err?.code === "auth/too-many-requests") {
+        // Firebase's own rate limiter kicked in — mirror it as a lockout.
+        engageLock();
+        return;
+      }
       const f = fails + 1;
       setFails(f);
       localStorage.setItem("tapmz:adminFails", String(f));
-      if (f >= 5) {
-        const until = Date.now() + 60 * 1000;
-        setLockUntil(until);
-        localStorage.setItem("tapmz:adminLock", String(until));
-        setFails(0);
-        localStorage.setItem("tapmz:adminFails", "0");
-        setError("Too many attempts. Locked for 60 seconds.");
-      } else {
-        setError(
-          err?.code === "auth/too-many-requests"
-            ? "Too many attempts. Try again shortly."
-            : "Invalid credentials."
-        );
-      }
+      if (f >= 5) engageLock();
+      // Generic message — never reveals whether the email exists.
+      else setError("Invalid email or password.");
     } finally {
       setBusy(false);
     }
@@ -212,32 +254,59 @@ function Login() {
             </div>
           </div>
 
-          {error && (
-            <p className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              {error}
-            </p>
-          )}
+        {notice && (
+          <p className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-white/55">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-neon-light" />
+            {notice}
+          </p>
+        )}
 
-          <button
-            type="submit"
-            disabled={busy || locked}
-            className="btn-primary w-full"
-          >
-            {locked ? (
-              <>
-                <Lock className="h-4 w-4" />
-                Locked — retry in {lockLeft}s
-              </>
-            ) : busy ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Signing in…
-              </>
-            ) : (
-              "Sign In"
-            )}
-          </button>
+        {locked && (
+          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-3 text-center">
+            <p className="flex items-center justify-center gap-2 text-xs font-semibold text-red-300">
+              <Lock className="h-3.5 w-3.5" />
+              Too many failed attempts — sign-in locked.
+            </p>
+            <p className="mt-1 font-mono text-lg font-black tracking-widest text-red-200">
+              {fmtMMSS(lockLeft)}
+            </p>
+            <p className="mt-0.5 text-[10px] uppercase tracking-wider text-white/35">
+              Retry available after the countdown
+            </p>
+          </div>
+        )}
+
+        {error && (
+          <p className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={busy || locked}
+          className="btn-primary w-full"
+        >
+          {locked ? (
+            <>
+              <Lock className="h-4 w-4" />
+              Locked — {fmtMMSS(lockLeft)}
+            </>
+          ) : busy ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Signing in…
+            </>
+          ) : (
+            "Sign In"
+          )}
+        </button>
+        {locked && (
+          <p className="text-center text-[11px] text-white/40">
+            Attempts reset automatically after a successful sign-in.
+          </p>
+        )}
         </form>
 
         <a
@@ -254,13 +323,20 @@ function Login() {
 
 /* ------------------------------- dashboard -------------------------------- */
 
-function Dashboard({ user }) {
+function Dashboard({ user, onIdleLogout }) {
   const [orders, setOrders] = useState(null);
   const [feedError, setFeedError] = useState("");
   const [filter, setFilter] = useState("all");
   const [term, setTerm] = useState("");
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+
+  /* ---- idle session timeout ---- */
+  const [idleWarning, setIdleWarning] = useState(false);
+  const [idleLeft, setIdleLeft] = useState(0);
+  const [sessionLeft, setSessionLeft] = useState(IDLE_MS);
+  const lastActive = useRef(Date.now());
+  const timers = useRef({ idle: null, warn: null, tick: null, session: null });
 
   useEffect(
     () =>
@@ -274,11 +350,61 @@ function Dashboard({ user }) {
     []
   );
 
+  useEffect(() => {
+    const markActive = () => {
+      lastActive.current = Date.now();
+      setIdleWarning(false);
+    };
+    const events = ["mousemove", "keydown", "click", "scroll", "touchstart"];
+    events.forEach((e) =>
+      window.addEventListener(e, markActive, { passive: true })
+    );
+
+    // Shared 1s heartbeat: drives the session pill, the 15-minute idle
+    // trigger, and the 60-second grace countdown before auto sign-out.
+    timers.current.tick = setInterval(() => {
+      const idleFor = Date.now() - lastActive.current;
+      setSessionLeft(Math.max(0, IDLE_MS - idleFor));
+      if (!idleWarning && idleFor >= IDLE_MS) {
+        setIdleWarning(true);
+        setIdleLeft(IDLE_GRACE_MS);
+      }
+      if (idleWarning) {
+        const grace = IDLE_MS + IDLE_GRACE_MS - idleFor;
+        setIdleLeft(Math.max(0, grace));
+        if (grace <= 0) {
+          onIdleLogout();
+          signOut(auth).catch(() => {});
+        }
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, markActive));
+      clearInterval(timers.current.tick);
+      clearTimeout(timers.current.warn);
+      clearTimeout(timers.current.session);
+    };
+  }, [idleWarning, onIdleLogout]);
+
+  const staySignedIn = () => {
+    lastActive.current = Date.now();
+    setIdleWarning(false);
+  };
+
   const showToast = (msg) => {
     setToast(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2200);
   };
+
+  /* Two-step Sign Out: the button asks for confirmation first. */
+  const [confirmOut, setConfirmOut] = useState(false);
+  useEffect(() => {
+    if (!confirmOut) return;
+    const t = setTimeout(() => setConfirmOut(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmOut]);
 
   const kpis = useMemo(() => {
     const list = orders || [];
@@ -340,6 +466,10 @@ function Dashboard({ user }) {
             <p className="truncate text-[11px] text-white/40">{user.email}</p>
           </div>
           <div className="flex items-center gap-2">
+            <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-[11px] font-semibold text-white/55 sm:inline-flex">
+              <Clock className="h-3.5 w-3.5 text-neon-light" />
+              Session active · {fmtMMSS(sessionLeft)}
+            </span>
             <a
               href="/track"
               className="hidden rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold text-white/70 transition-colors hover:border-white/30 hover:text-white sm:block"
@@ -348,11 +478,19 @@ function Dashboard({ user }) {
             </a>
             <button
               type="button"
-              onClick={() => signOut(auth)}
-              className="inline-flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-500/20"
+              onClick={() => {
+                if (confirmOut) signOut(auth).catch(() => {});
+                else setConfirmOut(true);
+              }}
+              onBlur={() => setConfirmOut(false)}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                confirmOut
+                  ? "border-red-400/60 bg-red-500/30 text-red-100"
+                  : "border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
+              }`}
             >
               <LogOut className="h-3.5 w-3.5" />
-              Sign Out
+              {confirmOut ? "Confirm sign out?" : "Sign Out"}
             </button>
           </div>
         </div>
@@ -444,6 +582,38 @@ function Dashboard({ user }) {
         )}
       </div>
 
+      {/* Idle session warning */}
+      {idleWarning && (
+        <div className="fixed inset-x-0 bottom-6 z-[60] flex justify-center px-5">
+          <div className="flex w-full max-w-md flex-col gap-3 rounded-2xl border border-amber-400/30 bg-matte-800/95 p-4 shadow-card backdrop-blur-xl animate-fade-up sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/10 text-amber-300">
+                <Clock className="h-4 w-4" />
+              </span>
+              <div>
+                <p className="text-sm font-bold text-amber-200">
+                  Session expiring soon — click to stay signed in
+                </p>
+                <p className="mt-0.5 text-xs text-white/50">
+                  Auto sign-out in{" "}
+                  <span className="font-mono font-bold">
+                    {fmtMMSS(idleLeft)}
+                  </span>{" "}
+                  due to inactivity.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={staySignedIn}
+              className="btn-primary !py-2 text-xs"
+            >
+              Stay Signed In
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Toast */}
       {toast && (
         <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-green-500/40 bg-green-500/15 px-4 py-2.5 text-sm font-semibold text-green-300 shadow-card backdrop-blur-xl animate-fade-up">
@@ -483,8 +653,10 @@ function Kpi({ icon: Icon, label, value, accent }) {
 /* ------------------------------ order card -------------------------------- */
 
 function AdminOrderCard({ order, onStatus }) {
+  const [open, setOpen] = useState(false);
   const next = nextStatus(order);
   const status = order.status || "pending";
+  const isNew = status === "pending";
   const isPickup = String(order.delivery?.id || "").startsWith("pickup");
   const phone = order.customer?.phone || "";
   const digits = (order.customer?.phone_digits || phone).replace(/\D/g, "");
@@ -493,100 +665,211 @@ function AdminOrderCard({ order, onStatus }) {
     : `https://wa.me/${WHATSAPP_NUMBER}`;
 
   return (
-    <article className="rounded-3xl border border-white/[0.08] bg-matte-800/60 p-5 sm:p-6">
-      {/* Head */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="font-mono text-base font-black text-neon-light">
-            #{order.code}
-          </p>
-          <p className="text-xs text-white/40">{dateOf(order.createdAt)}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span
-            className={`rounded-full border px-3 py-1 text-[11px] font-bold ${
-              STATUS_STYLES[status] || STATUS_STYLES.pending
-            }`}
-          >
-            {statusLabel(status)}
+    <article className="overflow-hidden rounded-3xl border border-white/[0.08] bg-matte-800/60 transition-colors">
+      {/* Collapsed bar — single compact row */}
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full flex-wrap items-center gap-x-4 gap-y-1.5 px-5 py-4 text-left transition-colors hover:bg-white/[0.03]"
+      >
+        <span className="font-mono text-sm font-black text-neon-light">
+          #{order.code}
+        </span>
+        <span className="hidden text-xs text-white/40 sm:inline">
+          {dateOf(order.createdAt)}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+          {order.customer?.name || "—"}
+        </span>
+
+        {isNew && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-neon/50 bg-neon/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-neon-light shadow-[0_0_14px_rgba(30,144,255,0.35)]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-neon-light" />
+            New
           </span>
-          <span className="text-sm font-black">
-            {formatPKR(order.totals?.total ?? 0)}
-          </span>
-        </div>
-      </div>
-
-      {/* Customer */}
-      <div className="mt-4 grid gap-3 rounded-2xl border border-white/[0.08] bg-matte-900 p-4 text-sm sm:grid-cols-2">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-white/35">
-            Customer
-          </p>
-          <p className="mt-0.5 font-semibold">{order.customer?.name || "—"}</p>
-          <a
-            href={waHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-green-400 hover:underline"
-          >
-            <MessageCircle className="h-3.5 w-3.5" />
-            {phone || "—"}
-          </a>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-white/35">
-            {isPickup ? "Self-Pickup" : "Home Delivery"}
-          </p>
-          <p className="mt-0.5 font-semibold">
-            {order.delivery?.name || "—"}
-          </p>
-          {!isPickup && (order.customer?.address || order.customer?.city) && (
-            <p className="mt-1 flex items-start gap-1.5 text-xs text-white/55">
-              <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                {order.customer?.address}
-                {order.customer?.city ? `, ${order.customer.city}` : ""}
-              </span>
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Items */}
-      <div className="mt-4 space-y-3">
-        {(order.items || []).map((it, i) => (
-          <ItemRow key={i} item={it} />
-        ))}
-      </div>
-
-      {/* Status controls */}
-      <div className="mt-5 flex flex-col gap-3 border-t border-white/10 pt-4 sm:flex-row sm:items-center">
-        <label className="flex items-center gap-2 text-xs font-semibold text-white/50">
-          Status
-          <select
-            value={status}
-            onChange={(e) => onStatus(order, e.target.value)}
-            className="input-field !w-auto !py-2 !pr-8 text-sm"
-          >
-            {ORDER_STATUSES.map((s) => (
-              <option key={s} value={s} className="bg-matte-900">
-                {statusLabel(s)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {next && (
-          <button
-            type="button"
-            onClick={() => onStatus(order, next)}
-            className="btn-primary !py-2 text-xs"
-          >
-            Advance to {statusLabel(next)}
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
         )}
+        <span className="text-sm font-black">
+          {formatPKR(order.totals?.total ?? 0)}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+            STATUS_STYLES[status] || STATUS_STYLES.pending
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              STATUS_DOTS[status] || STATUS_DOTS.pending
+            }`}
+          />
+          {statusLabel(status)}
+        </span>
+        {open ? (
+          <ChevronUp className="h-4 w-4 shrink-0 text-white/45" />
+        ) : (
+          <ChevronDown className="h-4 w-4 shrink-0 text-white/45" />
+        )}
+      </button>
+
+      {/* Expanded detail */}
+      <div
+        className={`grid transition-all duration-300 ease-out ${
+          open
+            ? "grid-rows-[1fr] opacity-100"
+            : "grid-rows-[0fr] border-t-0 opacity-0"
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="border-t border-white/10 p-5 sm:p-6">
+            {/* Customer */}
+            <div className="grid gap-3 rounded-2xl border border-white/[0.08] bg-matte-900 p-4 text-sm sm:grid-cols-2">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-white/35">
+                  Customer
+                </p>
+                <p className="mt-0.5 font-semibold">
+                  {order.customer?.name || "—"}
+                </p>
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-green-400 hover:underline"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  {phone || "—"}
+                </a>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-white/35">
+                  {isPickup ? "Self-Pickup" : "Home Delivery"}
+                </p>
+                <p className="mt-0.5 font-semibold">
+                  {order.delivery?.name || "—"}
+                </p>
+                {!isPickup &&
+                  (order.customer?.address || order.customer?.city) && (
+                    <p className="mt-1 flex items-start gap-1.5 text-xs text-white/55">
+                      <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {order.customer?.address}
+                        {order.customer?.city
+                          ? `, ${order.customer.city}`
+                          : ""}
+                      </span>
+                    </p>
+                  )}
+              </div>
+            </div>
+
+            {/* Items */}
+            <div className="mt-4 space-y-3">
+              {(order.items || []).map((it, i) => (
+                <ItemRow key={i} item={it} />
+              ))}
+            </div>
+
+            {/* Status controls */}
+            <div className="mt-5 flex flex-col gap-3 border-t border-white/10 pt-4 sm:flex-row sm:items-center">
+              <StatusSelect
+                value={status}
+                onChange={(s) => onStatus(order, s)}
+              />
+              {next && (
+                <button
+                  type="button"
+                  onClick={() => onStatus(order, next)}
+                  className="btn-primary !py-2 text-xs"
+                >
+                  Advance to {statusLabel(next)}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </article>
+  );
+}
+
+/**
+ * Custom dark-luxury status dropdown (replaces the native <select>).
+ * Colored status dots, chevron, smooth transitions, click-outside to close.
+ */
+function StatusSelect({ value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => {
+      if (!rootRef.current?.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex items-center gap-2.5 rounded-xl border border-white/[0.12] bg-matte-900 px-4 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:border-white/25 focus:border-neon/50 focus:outline-none focus:ring-2 focus:ring-neon/20"
+      >
+        <span
+          className={`h-2 w-2 rounded-full ${
+            STATUS_DOTS[value] || STATUS_DOTS.pending
+          }`}
+        />
+        {statusLabel(value)}
+        <ChevronDown
+          className={`h-4 w-4 text-white/45 transition-transform duration-200 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {open && (
+        <ul
+          role="listbox"
+          className="absolute left-0 top-[calc(100%+6px)] z-30 min-w-[11rem] overflow-hidden rounded-xl border border-white/[0.12] bg-matte-900/95 p-1 shadow-card backdrop-blur-xl animate-fade-up"
+        >
+          {ORDER_STATUSES.map((s) => {
+            const active = s === value;
+            return (
+              <li key={s}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => {
+                    setOpen(false);
+                    onChange(s);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                    active
+                      ? "bg-neon/15 font-semibold text-neon-light"
+                      : "text-white/70 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${STATUS_DOTS[s]}`} />
+                  {statusLabel(s)}
+                  {active && <Check className="ml-auto h-3.5 w-3.5" />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 

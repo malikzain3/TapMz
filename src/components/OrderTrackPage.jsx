@@ -19,7 +19,7 @@ import {
   statusLabel,
 } from "../lib/firebase.js";
 import { formatPKR } from "../lib/pricing.js";
-import { clean, LIMITS } from "../lib/validation.js";
+import { clean, liveClean, LIMITS } from "../lib/validation.js";
 import { PAYMENT_LABEL } from "../config/site.js";
 import { navigate } from "../lib/router.js";
 import { orderDate } from "../lib/order.js";
@@ -135,7 +135,7 @@ export default function OrderTrackPage({ initialId }) {
               type="text"
               maxLength={LIMITS.search}
               value={term}
-              onChange={(e) => setTerm(clean(e.target.value, LIMITS.search))}
+              onChange={(e) => setTerm(liveClean(e.target.value, LIMITS.search))}
               placeholder="#TMZ-1234 or 03XX XXXXXXX"
               className="input-field !pl-11"
               aria-label="Order ID or phone number"

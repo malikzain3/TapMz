@@ -18,6 +18,17 @@ export const LIMITS = {
   search: 60,
 };
 
+/**
+ * Strip control characters and cap length WITHOUT touching spaces or
+ * trimming — safe to run on every keystroke (trailing spaces survive).
+ */
+export function liveClean(value, max = 250) {
+  return String(value ?? "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .slice(0, max);
+}
+
 /** Strip control characters, collapse whitespace, trim, and cap length. */
 export function clean(value, max = 200) {
   return String(value ?? "")
