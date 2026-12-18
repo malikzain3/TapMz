@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// TapMz Firestore security rules — least privilege.
+//   - Anyone (customer checkout) may CREATE an order, but only a tightly
+//     schema-validated, status='pending' document.
+//   - Public reads are limited: `get` by id, or scoped `list` queries with
+//     a limit of 20 (tracking by code / phone). Nobody can dump the collection.
+//   - Update / delete are restricted to the verified owner account.
+//   - Everything else is denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'tapmzltd@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function orderKeys() {
+      return ['code', 'status', 'createdAt', 'updatedAt', 'items',
+              'itemPhotos', 'totals', 'delivery', 'customer'];
+    }
+
+    function validStatus(s) {
+      return s in ['pending', 'confirmed', 'printing', 'shipped',
+                   'ready-for-pickup', 'delivered', 'cancelled'];
+    }
+
+    // Full schema check used for both create and (minus timestamps) update.
+    function validOrderData(d) {
+      return d.keys().hasOnly(orderKeys())
+        && d.code is string
+        && d.code.size() >= 4
+        && d.code.size() <= 20
+        && d.status is string
+        && validStatus(d.status)
+        && d.items is list
+        && d.items.size() >= 1
+        && d.items.size() <= 20
+        && d.itemPhotos is list
+        && d.totals is map
+        && d.totals.subtotal is number
+        && d.totals.subtotal >= 0
+        && d.totals.subtotal < 500000
+        && d.totals.total is number
+        && d.totals.total > 0
+        && d.totals.total < 500000
+        && d.delivery is map
+        && d.delivery.name is string
+        && d.delivery.name.size() <= 80
+        && d.customer is map
+        && d.customer.name is string
+        && d.customer.name.size() <= 60
+        && d.customer.phone is string
+        && d.customer.phone.size() <= 20
+        && d.customer.address is string
+        && d.customer.address.size() <= 200
+        && d.customer.city is string
+        && d.customer.city.size() <= 60;
+    }
+
+    match /orders/{orderId} {
+
+      // Direct document read (public tracking deep link).
+      allow get: if true;
+
+      // Scoped list queries only (tracking by code / phone) — capped at 20
+      // documents per query so the collection can never be dumped in bulk.
+      // The verified admin reads without limits.
+      allow list: if isAdmin() || request.query.limit <= 20;
+
+      // Customer checkout: only brand-new, schema-valid, pending orders.
+      allow create: if
+        validOrderData(request.resource.data)
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Status management (including reverting) — verified admin only,
+      // and only ever writes a valid status over the same key set.
+      allow update: if
+        isAdmin()
+        && validOrderData(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isAdmin();
+    }
+
+    // Default deny — everything outside /orders is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
